@@ -223,11 +223,13 @@ async function post(payload) {
   return { sent: true, id: j && j.id };
 }
 
-async function sendOwner(s) {
+async function sendOwner(s, toOverride) {
   const cd = s.customer_details || {};
   return post({
     from: `${FROM_NAME} <${FROM()}>`,
-    to: [OWNER()],
+    // the override exists for the self-test: a test addressed to you must
+    // arrive at you, not at whatever ORDER_EMAIL_TO happens to be
+    to: [toOverride || OWNER()],
     // the order email answers itself: hitting reply writes to the buyer
     reply_to: cd.email || undefined,
     subject: `Nouvelle commande — ${money(s.amount_total, 'fr')} — ${cd.name || 'client'}${s.livemode ? '' : ' (TEST)'}`,

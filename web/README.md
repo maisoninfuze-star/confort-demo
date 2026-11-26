@@ -315,13 +315,21 @@ promising the faster of the two.
 
 ### Proving it without emailing a customer
 
+**Envoyer un courriel de test**, at the bottom of `/admin/`. A fake $0 order
+goes to the one address typed in the box — including the store alert, which
+takes an override so a test addressed to you arrives at you rather than at
+`ORDER_EMAIL_TO`. No customer is touched and no marker is written. It sits
+above the Stripe-key check on purpose: a broken configuration is exactly when
+someone reaches for this button, and proving mail works must not require
+Stripe to be configured first.
+
+The same probe exists on the webhook for anyone holding `HOOK_SECRET` — note
+that the secret is not in `.env.local`; its stored copy is the `?key=` on the
+endpoint URL in Stripe's own webhook settings.
+
     curl -s -X POST "https://www.meublesconfortstyles.com/api/stripe-webhook/?key=$HOOK_SECRET" \
       -H 'Content-Type: application/json' \
       -d '{"type":"email-selftest","to":"you@example.com"}'
-
-Sends both emails for a fake $0 order to the one address named. It never
-touches a real customer, never writes a marker, and reports plainly when the
-sender domain is not verified yet.
 
 ## Known gaps — deliberate, not oversights
 

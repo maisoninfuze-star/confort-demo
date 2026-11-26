@@ -231,6 +231,13 @@ const PAGE = `<!doctype html>
     <p class="muted" id="more"></p>
     <h2>État des branchements</h2>
     <div class="card" id="health"></div>
+    <div class="card">
+      <p style="margin:0 0 10px"><b>Envoyer un courriel de test</b></p>
+      <p class="muted" style="margin:0 0 12px">Une fausse commande de 1 380 $ envoyée à l’adresse ci-dessous. Aucun client n’est touché.</p>
+      <input type="email" id="testto" placeholder="vous@exemple.com">
+      <div class="row"><button class="btn-q" id="testbtn">Envoyer le test</button>
+        <span class="muted" id="testout"></span></div>
+    </div>
     <p class="muted" style="margin-top:22px">Les données viennent de Stripe à chaque chargement. Cette page ne conserve rien.</p>
   </section>
 </div>
@@ -359,6 +366,18 @@ function render(d){
   });
 }
 
+$('testbtn').addEventListener('click', async function(){
+  var to = $('testto').value.trim();
+  if (!to) { $('testout').textContent = 'Entrez une adresse.'; return; }
+  $('testbtn').disabled = true; $('testout').textContent = 'Envoi…';
+  var out = await call('emailtest', { to: to });
+  var b = out.body || {};
+  $('testout').textContent = b.ok
+    ? 'Envoyé. Vérifiez la boîte de réception (et les indésirables).'
+    : 'Échec : ' + (b.why || out.status);
+  $('testbtn').disabled = false;
+});
+
 async function load(){
   var out = await call('orders');
   if (out.status === 401) { $('gate').hidden = false; $('app').hidden = true; $('out').hidden = true; return; }
@@ -412,6 +431,30 @@ module.exports = async (req, res) => {
   }
 
   if (!valid(cookieOf(req, 'mcs_admin'))) return json(res, 401, { why: 'Session expirée.' });
+
+  // A fake $0 order to one named address. No customer involved, no marker
+  // written: this answers "can the site send mail at all" and nothing else.
+  if (action === 'emailtest') {
+    const to = String((body && body.to) || '').trim();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(to)) return json(res, 400, { why: 'adresse invalide' });
+    const fake = {
+      id: 'cs_selftest_' + Date.now(), livemode: false, currency: 'cad',
+      amount_total: 138000, payment_intent: 'pi_selftest',
+      metadata: { lang: 'fr', fulfil: 'order' },
+      customer_details: { email: to, name: 'Vérification site web', phone: '438-879-8019' },
+      shipping_details: { address: { line1: '7566 rue Saint-Hubert', city: 'Montréal',
+                                     state: 'QC', postal_code: 'H2R 2N6', country: 'CA' } },
+      line_items: { data: [{ description: 'TEST — Lit-coffre IF-5720 — velours gris — King',
+                             quantity: 1, amount_total: 138000 }] },
+    };
+    const owner = await mail.sendOwner(fake, to).catch((e) => ({ error: String(e && e.message) }));
+    const customer = await mail.sendCustomer(fake).catch((e) => ({ error: String(e && e.message) }));
+    const ok = !!(owner.sent || customer.sent);
+    return json(res, ok ? 200 : 502, {
+      ok, to, owner, customer, config: mail.config(),
+      why: ok ? undefined : (owner.skipped || owner.detail || customer.skipped || customer.detail || 'refusé'),
+    });
+  }
 
   const { key, mode } = stripeKey();
   if (!key) return json(res, 500, { why: 'Aucune clé Stripe pour le mode ' + mode + '.' });

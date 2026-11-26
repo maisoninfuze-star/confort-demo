@@ -279,8 +279,7 @@ module.exports = async (req, res) => {
         ] },
       };
       const cfg = mail.config();
-      const owner = await mail.sendOwner({ ...fake, customer_details: { ...fake.customer_details, email: to } })
-        .catch((e) => ({ error: String(e && e.message) }));
+      const owner = await mail.sendOwner(fake, to).catch((e) => ({ error: String(e && e.message) }));
       const customer = await mail.sendCustomer(fake).catch((e) => ({ error: String(e && e.message) }));
       const ok = owner.sent || customer.sent;
       return send(res, ok ? 200 : 502, { email: ok ? 'ok' : 'failed', to, owner, customer, config: cfg });
