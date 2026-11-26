@@ -108,6 +108,10 @@ module.exports = async (req, res) => {
 
     let totalCents = 0;
     const ids = [];
+    // What this buyer should be told to expect. The product page already said
+    // it per piece; recording the cart's answer here is what lets the
+    // confirmation email promise a lead time instead of a platitude.
+    let inStock = 0, onOrder = 0;
     for (let n = 0; n < items.length; n++) {
       const it = items[n] || {};
       const id = String(it.id || '');
@@ -131,6 +135,7 @@ module.exports = async (req, res) => {
       const name = (prod[lang] + (opts ? ' — ' + opts : '')).slice(0, 250);
       totalCents += cents * qty;
       ids.push(id);
+      if (prod.a) inStock++; else onOrder++;
       p.set(`line_items[${n}][quantity]`, String(qty));
       p.set(`line_items[${n}][price_data][currency]`, 'cad');
       p.set(`line_items[${n}][price_data][unit_amount]`, String(cents));
@@ -144,6 +149,7 @@ module.exports = async (req, res) => {
     p.set('success_url', site + (lang === 'fr' ? '/fr/merci/' : '/en/thank-you/')
       + '?sid={CHECKOUT_SESSION_ID}&v=' + (totalCents / 100).toFixed(2));
     p.set('metadata[meta_ids]', [...new Set(ids)].join(',').slice(0, 490));
+    p.set('metadata[fulfil]', onOrder && inStock ? 'mixed' : (onOrder ? 'order' : 'stock'));
 
     const r = await fetch('https://api.stripe.com/v1/checkout/sessions', {
       method: 'POST',

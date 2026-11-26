@@ -9,6 +9,7 @@
 // session from Stripe with our own secret key — so the customer data and the
 // "paid" status always come from Stripe, never from the caller.
 const { stripeKey } = require('./_stripe');
+const mail = require('./_email');
 
 // GoHighLevel v2 (LeadConnector). Auth is a Private Integration token
 // (starts "pit-"); every call carries the Version header, and contacts calls
@@ -163,6 +164,39 @@ async function pushToGHL(s) {
   return { contactId, isNew: !!(up.json && up.json.new), noteSaved: noteRes.ok };
 }
 
+// Both order emails, sent once. Stripe retries a webhook whose handler
+// returned 500 — and this one does exactly that when GoHighLevel is down — so
+// without a marker a GHL outage would mail the customer again on every retry.
+// The marker lives on the PaymentIntent, which is updatable at any time and
+// comes back with the session when the list expands it.
+async function sendOrderEmails(key, s) {
+  const pi = s.payment_intent;
+  const already = pi && typeof pi === 'object' && pi.metadata && pi.metadata.mcs_mail;
+  if (already) return { skipped: 'already sent', mark: already };
+
+  const owner = await mail.sendOwner(s).catch((e) => ({ error: 'owner threw', detail: String(e && e.message) }));
+  const customer = await mail.sendCustomer(s).catch((e) => ({ error: 'customer threw', detail: String(e && e.message) }));
+
+  const mark = [owner.sent ? 'owner' : null, customer.sent ? 'customer' : null].filter(Boolean).join('+') || 'none';
+  const id = mail.piId(s);
+  // Marking is what makes this idempotent, so only mark once something was
+  // actually delivered: a run that sent nothing must be free to try again.
+  if (id && mark !== 'none') {
+    const q = new URLSearchParams();
+    q.set('metadata[mcs_mail]', mark);
+    q.set('metadata[mcs_mail_at]', new Date().toISOString());
+    await fetch('https://api.stripe.com/v1/payment_intents/' + id, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Basic ' + Buffer.from(key + ':').toString('base64'),
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: q.toString(),
+    }).catch(() => null);
+  }
+  return { owner, customer, mark };
+}
+
 // what the self-test writes into GHL: obviously fake, tagged selftest-site,
 // safe to delete from the CRM afterwards
 const SELFTEST_SESSION = {
@@ -220,6 +254,36 @@ module.exports = async (req, res) => {
       const host = req.headers.host || 'www.meublesconfortstyles.com';
       const out = await sendCapi(fake, 'https://' + host, evt.test_event_code);
       return send(res, out.error || out.skipped ? 502 : 200, { capi: out.sent ? 'ok' : 'failed', event_id: fake.id, ...out });
+    }
+
+    // {"type":"email-selftest","to":"you@example.com"} — sends both order
+    // emails for a fake $0 order to ONE address you name. Never touches a real
+    // customer, never writes a marker, and says plainly when the sender domain
+    // is not verified yet.
+    if (evt && evt.type === 'email-selftest') {
+      const to = String(evt.to || '').trim();
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(to)) {
+        return send(res, 400, { email: 'refused', why: 'an address to send the test to is required' });
+      }
+      const fake = {
+        id: 'cs_selftest_' + Date.now(), livemode: false, currency: 'cad',
+        amount_total: 138000, payment_intent: 'pi_selftest',
+        metadata: { lang: String(evt.lang) === 'en' ? 'en' : 'fr', fulfil: 'order' },
+        customer_details: { email: to, name: 'Vérification Site Web', phone: '438-879-8019' },
+        shipping_details: {
+          name: 'Vérification Site Web',
+          address: { line1: '7566 rue Saint-Hubert', city: 'Montréal', state: 'QC', postal_code: 'H2R 2N6', country: 'CA' },
+        },
+        line_items: { data: [
+          { description: 'TEST — Lit-coffre IF-5720 — velours gris — King', quantity: 1, amount_total: 138000 },
+        ] },
+      };
+      const cfg = mail.config();
+      const owner = await mail.sendOwner({ ...fake, customer_details: { ...fake.customer_details, email: to } })
+        .catch((e) => ({ error: String(e && e.message) }));
+      const customer = await mail.sendCustomer(fake).catch((e) => ({ error: String(e && e.message) }));
+      const ok = owner.sent || customer.sent;
+      return send(res, ok ? 200 : 502, { email: ok ? 'ok' : 'failed', to, owner, customer, config: cfg });
     }
 
     // {"type":"orders"} — read-only: did anyone actually buy? Lists recent
@@ -337,7 +401,7 @@ module.exports = async (req, res) => {
     if (!key) return send(res, 500, { error: 'no stripe key' });
 
     const s = await stripeGet(key, '/v1/checkout/sessions/' + sessionId
-      + '?expand[]=line_items&expand[]=customer_details');
+      + '?expand[]=line_items&expand[]=payment_intent');
     if (!s) return send(res, 502, { error: 'stripe fetch' });
     if (s.payment_status !== 'paid') return send(res, 200, { skipped: 'unpaid' });
 
@@ -346,11 +410,16 @@ module.exports = async (req, res) => {
     const capi = await sendCapi(s, 'https://' + (req.headers.host || 'www.meublesconfortstyles.com'))
       .catch(() => ({ error: 'meta request failed' }));
 
-    if (!ghlToken() || !ghlLocation()) return send(res, 200, { ok: true, ghl: 'not configured', capi });
+    // Mail before the CRM. A GoHighLevel outage returns 500 so Stripe retries;
+    // the buyer's confirmation must not wait for that, and the marker written
+    // here is what stops the retry from sending it a second time.
+    const email = await sendOrderEmails(key, s).catch((e) => ({ error: 'email', detail: String(e && e.message) }));
+
+    if (!ghlToken() || !ghlLocation()) return send(res, 200, { ok: true, ghl: 'not configured', email, capi });
     const out = await pushToGHL(s);
     // a GHL failure returns 500 so Stripe retries; success/skip is 200
-    if (out && out.error) return send(res, 500, { ...out, capi });
-    return send(res, 200, { ok: true, ...out, capi });
+    if (out && out.error) return send(res, 500, { ...out, email, capi });
+    return send(res, 200, { ok: true, ...out, email, capi });
   } catch (e) {
     return send(res, 500, { error: 'server' });
   }

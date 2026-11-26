@@ -245,6 +245,84 @@ the live checkout at regular price while the site was still on sale.
     build.main()
     EOF
 
+## Orders: the admin page and the two emails
+
+Until 26 November 2026 **nothing in this project sent an email**. A buyer paid
+and heard nothing back; the store learned about a sale by opening Stripe. The
+only candidates were Stripe's own receipt — a Dashboard toggle nobody here can
+see, test or word — and a GoHighLevel workflow that was never built. So the
+site sends its own, and shows the owner what it sent.
+
+### `/admin/` — the orders page
+
+`api/admin.js`, reached through a rewrite in `vercel.json`. One file: `GET`
+serves the page, `POST` serves the data behind a password. There is **no
+database** — Stripe already holds every order, and a second copy could
+disagree with the money. Each load lists the recent Checkout Sessions, paid
+separated from abandoned, with the buyer, the address, the line items, the
+lead time the cart was quoted, and whether the emails went out.
+
+It also reports the plumbing, which is what makes it a diagnostic and not just
+a list: Stripe mode, the registered webhook endpoints (**flagging any that
+point at a host this deployment does not answer on** — those fail on every
+order), whether GoHighLevel is connected, and whether email can be sent at all.
+
+| Env var | What happens without it |
+|---|---|
+| `ADMIN_PASSWORD` | the page refuses every request. No default, ever: it lists customers' names, addresses and phone numbers. Minimum 12 characters |
+
+Sign-in sets an HttpOnly, Secure, SameSite=Strict cookie holding an 8-hour
+token signed with the password itself — so changing the password signs
+everyone out and there is no second secret to keep in sync. Wrong passwords
+cost 400 ms and are compared as digests, not strings. The page is served
+`X-Robots-Tag: noindex, nofollow` and is linked from nowhere.
+
+The one thing it writes is **Renvoyer les courriels**, which re-sends both
+emails for an order. It re-fetches the session from Stripe and refuses
+anything not `paid`: the browser never says what to send, only which order.
+
+### The two emails
+
+`api/_email.js`, sent from `api/stripe-webhook.js` the moment Stripe confirms
+a paid session — **before** the GoHighLevel step, because that step returns 500
+to make Stripe retry, and a CRM outage must not cost the buyer their
+confirmation.
+
+- **To the buyer** — FR or EN from the session's own `metadata.lang`: what they
+  bought, the total marked taxes-included, the lead time, the delivery promise,
+  the phone number and the order number. HTML and plain text.
+- **To the store** — name, phone, email, address, items, total, lead time, with
+  `reply_to` set to the customer so hitting reply writes to them.
+
+| Env var | Effect |
+|---|---|
+| `RESEND_API_KEY` | without it nothing is sent, and the admin page says so in red |
+| `ORDER_EMAIL_FROM` | must be on a domain verified at Resend. While it is an `@resend.dev` address the **customer email is refused on purpose** — it would only reach the Resend account holder, and a confirmation that silently bounces is worse than none |
+| `ORDER_EMAIL_TO` | where the store alert goes. Defaults to `meubleconfortstyle@gmail.com` |
+| `ORDER_REPLY_TO` | reply-to on the customer email. Same default |
+
+**Sent once.** Stripe retries a webhook whose handler returned 500, and this
+one does exactly that when GoHighLevel is down. The marker lives in
+`payment_intent.metadata.mcs_mail`, written only after something was actually
+delivered — a run that sent nothing stays free to try again — and it comes back
+with the session when the admin page expands it, which is how the page knows.
+
+The lead time is not guessed at send time. `write_price_map()` publishes each
+product's availability as `a`, `api/checkout.js` reduces the cart to
+`metadata[fulfil]` = `stock` | `order` | `mixed`, and the email repeats what
+the product page already said. A cart holding one of each says so rather than
+promising the faster of the two.
+
+### Proving it without emailing a customer
+
+    curl -s -X POST "https://www.meublesconfortstyles.com/api/stripe-webhook/?key=$HOOK_SECRET" \
+      -H 'Content-Type: application/json' \
+      -d '{"type":"email-selftest","to":"you@example.com"}'
+
+Sends both emails for a fake $0 order to the one address named. It never
+touches a real customer, never writes a marker, and reports plainly when the
+sender domain is not verified yet.
+
 ## Known gaps — deliberate, not oversights
 
 1. **88 of 171 products have no parsed dimensions**, so they get no fit check. The

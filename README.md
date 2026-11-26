@@ -31,6 +31,8 @@ python3 build.py       # catalogue.json    -> dist/
 | `web/` | The site: build scripts, source assets, and generated `dist/` |
 | `web/README.md` | Full documentation — brand, mechanics, known gaps |
 | `marquise-concept.html` | The audit and concept document behind the build |
+| `api/admin.js` | The owner's orders page at `/admin/` — orders, and whether the plumbing behind them works |
+| `api/_email.js` | The two order emails: confirmation to the buyer, alert to the store |
 
 ## Read this before launch
 

@@ -1700,8 +1700,12 @@ def write_price_map(cat):
                 assert v.get(k, round(pr * 100)) == round(pr * 100), \
                     f"{p['slug']}: option '{lbl}' would map to two different prices"
                 v[k] = round(pr * 100)
+        # 'a' is availability. The checkout reads it to stamp the session with
+        # what the buyer should expect, so the confirmation email can promise a
+        # lead time per order instead of a vague one for everybody.
         pm[p['slug']] = {'fr': p['name_fr'], 'en': p['name_en'],
                             'img': img(p['images'][0], 400),
+                            'a': 1 if p['available'] else 0,
                             'p': round(p['price'] * 100), 'v': v}
     # A build that is not THE build must not be able to reprice the live
     # checkout. dist/ is redirectable (DIST), this was not: a dry run with a
